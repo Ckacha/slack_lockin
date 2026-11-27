@@ -1,0 +1,18 @@
+{
+  "name": "slack-lockin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Slack bot that tracks how long people stay in huddles",
+  "main": "src/app.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file=.env src/app.js",
+    "dev": "node --env-file=.env --watch src/app.js"
+  },
+  "dependencies": {
+    "@slack/bolt": "^4.1.0"
+  }
+}
