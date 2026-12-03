@@ -1,56 +1,71 @@
-import { totalSince, leaderboardSince, getOpenSession } from './db.js';
+import { startLockin, stopLockin, findUsersLockin, huddleOf } from './lockins.js';
+import { addCurrentParticipants } from './huddles.js';
+import { postSummary, trackText } from './summary.js';
 
-export function formatDuration(ms) {
-  const totalMin = Math.floor(ms / 60000);
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  return h ? `${h}h ${m}m` : `${m}m`;
-}
+const help = (cmd) =>
+  [
+    `*${cmd} start*: run while in a huddle to start tracking it`,
+    `*${cmd} track*: see how many lock-ins are running right now`,
+    `*${cmd} stop*: end tracking now and post the results`,
+    `*${cmd} info*: how the bot works`,
+  ].join('\n');
 
-function startOfToday() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-}
-
-function startOfWeek() {
-  const d = new Date(startOfToday());
-  const daysSinceMonday = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() - daysSinceMonday);
-  return d.getTime();
-}
-
-function personalStats(userId) {
-  const open = getOpenSession(userId);
-  const lines = [
-    open
-      ? `:large_green_circle: *Locked in right now* for ${formatDuration(Date.now() - open.started_at)}`
-      : ':white_circle: Not in a huddle',
-    `*Today:* ${formatDuration(totalSince(userId, startOfToday()))}`,
-    `*This week:* ${formatDuration(totalSince(userId, startOfWeek()))}`,
-    `*All time:* ${formatDuration(totalSince(userId, 0))}`,
-  ];
-  return lines.join('\n');
-}
-
-function leaderboard() {
-  const rows = leaderboardSince(startOfWeek());
-  if (!rows.length) return 'Nobody has locked in this week yet.';
-  const medals = [':first_place_medal:', ':second_place_medal:', ':third_place_medal:'];
-  const lines = rows.map(
-    (r, i) => `${medals[i] ?? `${i + 1}.`} <@${r.user_id}> ${formatDuration(r.ms)}`,
-  );
-  return `*Lock-in leaderboard (this week)*\n${lines.join('\n')}`;
-}
+const info = (cmd) =>
+  [
+    '*Lockin* tracks how long people stay in a huddle.',
+    `Join a huddle and run \`${cmd} start\`. The bot records when each person joins and leaves.`,
+    `When everyone leaves (or someone runs \`${cmd} stop\`), it posts how long the lock-in lasted and how long each person was in.`,
+  ].join('\n');
 
 export function registerCommands(app) {
-  app.command('/lockin', async ({ command, ack, respond }) => {
+  app.command(/^\/lockin/, async ({ command, ack, respond, client, logger }) => {
     await ack();
-    const arg = command.text.trim().toLowerCase();
-    if (arg === 'top') {
-      await respond({ response_type: 'in_channel', text: leaderboard() });
-    } else {
-      await respond({ response_type: 'ephemeral', text: personalStats(command.user_id) });
+    const sub = command.text.trim().toLowerCase();
+    const userId = command.user_id;
+    const say = (text, inChannel = false) =>
+      respond({ response_type: inChannel ? 'in_channel' : 'ephemeral', text });
+
+    if (!sub) {
+      return say(`:warning: \`${command.command}\` needs an option after it:\n${help(command.command)}`);
     }
+
+    if (sub === 'start') {
+      const { profile } = await client.users.profile.get({ user: userId });
+      const { inHuddle, callId } = huddleOf(profile);
+      if (!inHuddle) return say(`Join a huddle first, then run \`${command.command} start\`.`);
+      if (!callId) {
+        return say("Slack didn't say which huddle you're in, so I can't track it. Try leaving and rejoining.");
+      }
+
+      const { lockin, alreadyRunning } = startLockin({
+        callId,
+        channelId: command.channel_id,
+        userId,
+      });
+      if (alreadyRunning) {
+        return say(`This huddle is already being tracked (started by <@${lockin.started_by}>).`);
+      }
+
+      await say(`:lock: <@${userId}> started a lock-in. Tracking this huddle now.`, true);
+ 
+      addCurrentParticipants(client, lockin)
+        .then((n) => logger.info(`lock-in ${lockin.id}: ${n} people were already in the huddle`))
+        .catch((err) => logger.warn(`could not scan current participants: ${err.data?.error ?? err.message}`));
+      return;
+    }
+
+    if (sub === 'stop') {
+      const lockin = findUsersLockin(userId);
+      if (!lockin) return say("You're not in a lock-in that's being tracked.");
+      stopLockin(lockin.id);
+      await postSummary(client, lockin.id, logger);
+      return say('Lock-in stopped. Results posted.');
+    }
+
+    if (sub === 'track') return say(trackText());
+
+    if (sub === 'info') return say(info(command.command));
+
+    return say(`:warning: \`${sub}\` isn't an option. Use one of these:\n${help(command.command)}`);
   });
 }

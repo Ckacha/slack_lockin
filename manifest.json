@@ -8,14 +8,14 @@
     "slash_commands": [
       {
         "command": "/lockin",
-        "description": "Show your huddle time, or `top` for the leaderboard",
-        "usage_hint": "[top]",
+        "description": "Lock in on a huddle: start, track, stop, or info",
+        "usage_hint": "start | track | stop | info",
         "should_escape": false
       }
     ]
   },
   "oauth_config": {
-    "scopes": { "bot": ["commands", "users:read", "users.profile:read"] }
+    "scopes": { "bot": ["commands", "users:read", "users.profile:read", "chat:write", "chat:write.public", "channels:read", "groups:read", "mpim:read", "im:read"] }
   },
   "settings": {
     "event_subscriptions": { "bot_events": ["user_huddle_changed"] },
