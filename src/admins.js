@@ -1,8 +1,9 @@
 import { hasPendingCheckin } from './db.js';
 import { statsText, userStatsText } from './stats.js';
 import { sendVideo, requestDeletion, decideDeletion } from './checkins.js';
+import { createLoginLink } from './web/auth.js';
 
-const isOwner = (userId) => Boolean(userId) && userId === process.env.OWNER_USER_ID;
+export const isOwner = (userId) => Boolean(userId) && userId === process.env.OWNER_USER_ID;
 const TEAM_HANDLE = process.env.LOCKIN_GROUP_HANDLE || 'lockin-team';
 const TEAM_CACHE_MS = 60 * 1000;
 
@@ -33,15 +34,20 @@ const help = [
   `*team*: see who can use the bot (members of @${TEAM_HANDLE}, changed in Slack)`,
   '*stats*: everyone\'s hours and check-ins (owner only)',
   '*stats @someone*: their recent check-ins (owner only)',
-  '*video 12*: watch the video from check-in 12 (owner only)',
+  '*video 12*: see the video or screenshot from check-in 12 (owner only)',
+  '*site*: get a login link for the check-in video page (owner only)',
   '*approve delete 12* / *deny delete 12*: answer a deletion request (owner only)',
-  '*delete video 12*: ask for your own check-in video to be deleted (anyone)',
+  '*delete video 12*: ask for your own check-in upload to be deleted (anyone)',
 ].join('\n');
 
-const USE_BUTTON = 'To log your progress, press *Log my progress* on my last check-in message and attach your video there.';
+const USE_BUTTON = 'To log your progress, press *Log my progress* on my last check-in message and attach your video or screenshot there.';
 
 async function statsReply({ message, text, client, context, logger }) {
   if (/^stats$/i.test(text)) return statsText();
+  if (/^site$/i.test(text)) {
+    const link = createLoginLink(message.user);
+    return { text: `<${link}|Open the check-ins>. The link works once, for 10 minutes.`, unfurl_links: false };
+  }
   const user = text.match(/^stats\s+<@([A-Z0-9]+)(?:\|[^>]*)?>$/i);
   if (user) return userStatsText(user[1]);
   const video = text.match(/^video\s+(\d+)$/i);
@@ -100,9 +106,9 @@ export function registerAdminDms(app) {
       await say(USE_BUTTON);
       return;
     }
-    const wantsStats = /^(stats|video)\b/i.test(text);
+    const ownerCommand = /^(stats|video|site)\b/i.test(text);
     const reply =
-      wantsStats && isOwner(message.user)
+      ownerCommand && isOwner(message.user)
         ? await statsReply({ message, text, client, context, logger })
         : await teamReply({ message, text, client, logger });
     if (reply) await say(reply);

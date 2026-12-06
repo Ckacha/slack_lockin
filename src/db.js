@@ -35,6 +35,12 @@ db.exec(`
     file_id    TEXT PRIMARY KEY,
     checkin_id INTEGER NOT NULL REFERENCES checkins(id)
   );
+  -- Logins to the site's video page. Only a hash of the cookie token is stored.
+  CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash TEXT    PRIMARY KEY,
+    user_id    TEXT    NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS idx_attendance_lockin ON attendance(lockin_id);
   CREATE INDEX IF NOT EXISTS idx_attendance_user ON attendance(user_id);
 `);
@@ -48,6 +54,7 @@ const checkinColumns = db.prepare('PRAGMA table_info(checkins)').all().map((c) =
 for (const column of ['delete_requested_at', 'video_deleted_at']) {
   if (!checkinColumns.includes(column)) db.exec(`ALTER TABLE checkins ADD COLUMN ${column} INTEGER`);
 }
+if (!checkinColumns.includes('file_type')) db.exec('ALTER TABLE checkins ADD COLUMN file_type TEXT');
 
 const q = {
   createCheckin: db.prepare(
@@ -56,7 +63,7 @@ const q = {
   deleteCheckin: db.prepare('DELETE FROM checkins WHERE id = ?'),
   getCheckin: db.prepare('SELECT * FROM checkins WHERE id = ?'),
   submitCheckin: db.prepare(`
-    UPDATE checkins SET submitted_at = ?, file_id = ?, description = ?
+    UPDATE checkins SET submitted_at = ?, file_id = ?, file_type = ?, description = ?
     WHERE id = ? AND user_id = ? AND submitted_at IS NULL
   `),
   setDeleteRequested: db.prepare('UPDATE checkins SET delete_requested_at = ? WHERE id = ?'),
@@ -70,6 +77,14 @@ const q = {
     'SELECT 1 FROM checkins WHERE user_id = ? AND submitted_at IS NULL LIMIT 1',
   ),
   recentCheckins: db.prepare('SELECT * FROM checkins WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+  submittedCheckins: db.prepare(
+    'SELECT * FROM checkins WHERE submitted_at IS NOT NULL ORDER BY submitted_at DESC LIMIT ?',
+  ),
+
+  createSession: db.prepare('INSERT INTO web_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)'),
+  getSession: db.prepare('SELECT * FROM web_sessions WHERE token_hash = ? AND expires_at > ?'),
+  deleteSession: db.prepare('DELETE FROM web_sessions WHERE token_hash = ?'),
+  deleteExpiredSessions: db.prepare('DELETE FROM web_sessions WHERE expires_at <= ?'),
   allUserStats: db.prepare(`
     SELECT user_id,
            SUM(COALESCE(left_at, :now) - joined_at) AS ms,
@@ -125,8 +140,8 @@ export const createCheckin = (lockinId, userId, hour, at) => {
 };
 export const deleteCheckin = (id) => q.deleteCheckin.run(id);
 export const getCheckin = (id) => q.getCheckin.get(id);
-export const submitCheckin = (id, userId, { fileId, description }, at = Date.now()) =>
-  q.submitCheckin.run(at, fileId, description, id, userId).changes > 0;
+export const submitCheckin = (id, userId, { fileId, fileType, description }, at = Date.now()) =>
+  q.submitCheckin.run(at, fileId, fileType ?? null, description, id, userId).changes > 0;
 export const setDeleteRequested = (id, at) => q.setDeleteRequested.run(at, id);
 export const markVideoDeleted = (id, at = Date.now()) => q.markVideoDeleted.run(at, id);
 export const addVideoCopy = (checkinId, fileId) => q.addVideoCopy.run(fileId, checkinId);
@@ -135,6 +150,12 @@ export const videoCopies = (checkinId) => q.videoCopies.all(checkinId).map((r) =
 export const hasPendingCheckin = (userId) => Boolean(q.pendingCheckin.get(userId));
 export const recentCheckins = (userId, limit) => q.recentCheckins.all(userId, limit);
 export const allUserStats = (now = Date.now()) => q.allUserStats.all({ now });
+export const submittedCheckins = (limit) => q.submittedCheckins.all(limit);
+
+export const createSession = (tokenHash, userId, expiresAt) => q.createSession.run(tokenHash, userId, expiresAt);
+export const getSession = (tokenHash, now = Date.now()) => q.getSession.get(tokenHash, now);
+export const deleteSession = (tokenHash) => q.deleteSession.run(tokenHash);
+export const deleteExpiredSessions = (now = Date.now()) => q.deleteExpiredSessions.run(now);
 
 export const createLockin = (callId, channelId, userId, at, threadTs) =>
   Number(q.createLockin.run(callId, channelId ?? null, userId, at, threadTs ?? null).lastInsertRowid);

@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node --env-file=.env src/app.js",
-    "dev": "node scripts/dev.js"
+    "dev": "node --env-file=.env --watch src/app.js"
   },
   "dependencies": {
     "@slack/bolt": "^4.1.0"

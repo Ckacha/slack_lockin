@@ -4,14 +4,39 @@ import { postSummary } from './summary.js';
 
 const RULES_URL = 'https://lockin.ckacha.dev';
 
-async function greet(client, logger, lockin, userId) {
+const RULES = [
+  'Stay in the huddle while you work. I count how long each person is in.',
+  "Every hour you're in, I'll DM you. Send a short video and a few lines about what you got done.",
+  'Commit and push to your GitHub repo at every check-in.',
+  'When everyone leaves, I post how long the lock-in lasted and how long each person stayed.',
+];
+
+export async function postRules(client, logger, lockin) {
   if (!lockin.thread_ts) return;
   try {
     await client.chat.postMessage({
       channel: lockin.channel_id,
       thread_ts: lockin.thread_ts,
-      text: `Hi <@${userId}>! You joined the huddle, I hope you're here to lock in! :D You can read the rules on how locking in works <${RULES_URL}|here>.`,
+      text: [
+        ':lock: *This is a lock-in huddle.* Here are the rules:',
+        ...RULES.map((rule, i) => `${i + 1}. ${rule}`),
+        `More on how it works: <${RULES_URL}|lockin.ckacha.dev>`,
+      ].join('\n'),
       unfurl_links: false,
+    });
+  } catch (err) {
+    logger.warn(`could not post rules for lock-in ${lockin.id}: ${err.data?.error ?? err.message}`);
+  }
+}
+
+async function greet(client, logger, lockin, userId) {
+  if (!lockin.thread_ts) return;
+  try {
+    await client.chat.postEphemeral({
+      channel: lockin.channel_id,
+      thread_ts: lockin.thread_ts,
+      user: userId,
+      text: `Hi <@${userId}>! This huddle is a lock-in, so I'm tracking how long you're here. The rules are at the top of this thread and at <${RULES_URL}|lockin.ckacha.dev>.`,
     });
   } catch (err) {
     logger.warn(`could not greet ${userId}: ${err.data?.error ?? err.message}`);

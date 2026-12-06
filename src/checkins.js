@@ -5,10 +5,12 @@ const HOUR = 60 * 60 * 1000;
 const TICK = 60 * 1000;
 const OPEN = 'checkin_open';
 const SUBMIT = 'checkin_submit';
+const UPLOAD_TYPES = ['mp4', 'mov', 'webm', 'm4v', 'png', 'jpg', 'gif'];
+export const isProofType = (mimetype) => /^(video|image)\//.test(mimetype ?? '') && mimetype !== 'image/svg+xml';
 
 async function sendPrompt(client, checkinId, userId, hour) {
   const time = hour === 1 ? "it's been an hour" : `that's ${hour} hours locked in`;
-  const text = `Hey, ${time}! Upload a short video showing what you've been able to complete so far, and write a bit about it.`;
+  const text = `Hey, ${time}! Upload a short video or a screenshot showing what you've been able to complete so far, and write a bit about it.`;
   await client.chat.postMessage({
     channel: userId,
     text,
@@ -57,20 +59,33 @@ export function startCheckinTimer(client, logger) {
   return tick();
 }
 
-async function download(client, token, fileId) {
+async function fetchSlackFile(client, token, fileId, headers = {}) {
   const { file } = await client.files.info({ file: fileId });
   const url = new URL(file.url_private_download ?? file.url_private);
   if (url.protocol !== 'https:' || url.hostname !== 'files.slack.com') throw new Error('unexpected file host');
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetch(url, { headers: { ...headers, Authorization: `Bearer ${token}` } });
   if (!res.ok || res.headers.get('content-type')?.startsWith('text/html')) {
+    await res.body?.cancel();
     throw new Error(`download failed (${res.status})`);
   }
+  return { file, res };
+}
+
+async function download(client, token, fileId) {
+  const { file, res } = await fetchSlackFile(client, token, fileId);
   return { file: Buffer.from(await res.arrayBuffer()), filename: file.name ?? 'checkin.mp4' };
 }
 
+const videoSource = (checkin) => db.videoCopies(checkin.id)[0] ?? checkin.file_id;
+
+export async function openVideo({ client, token, checkinId, range }) {
+  const checkin = db.getCheckin(checkinId);
+  if (!checkin?.file_id) return null;
+  return fetchSlackFile(client, token, videoSource(checkin), range ? { Range: range } : {});
+}
+
 async function copyVideo({ client, token, checkin, share = {} }) {
-  const source = db.videoCopies(checkin.id)[0] ?? checkin.file_id;
-  const video = await download(client, token, source);
+  const video = await download(client, token, videoSource(checkin));
   const res = await client.filesUploadV2({ ...video, ...share });
   for (const { id } of res.files.flatMap((r) => r.files ?? [])) db.addVideoCopy(checkin.id, id);
 }
@@ -130,8 +145,8 @@ const modal = (checkinId) => ({
     {
       type: 'input',
       block_id: 'video',
-      label: { type: 'plain_text', text: 'Short video of what you have so far' },
-      element: { type: 'file_input', action_id: 'value', filetypes: ['mp4', 'mov', 'webm', 'm4v'], max_files: 1 },
+      label: { type: 'plain_text', text: 'Short video or screenshot of what you have so far' },
+      element: { type: 'file_input', action_id: 'value', filetypes: UPLOAD_TYPES, max_files: 1 },
     },
     {
       type: 'input',
@@ -145,7 +160,7 @@ const modal = (checkinId) => ({
         { type: 'mrkdwn', text: "Don't forget to commit your work to your GitHub repo!" },
         {
           type: 'mrkdwn',
-          text: `The bot keeps its own copy of your video, and its owner can watch it. To ask for it to be deleted, DM the bot \`delete video ${checkinId}\`.`,
+          text: `The bot keeps its own copy of your upload, and its owner can see it. To ask for it to be deleted, DM the bot \`delete video ${checkinId}\`.`,
         },
       ],
     },
@@ -167,20 +182,21 @@ export function registerCheckins(app) {
   app.view(SUBMIT, async ({ ack, body, view, client, context, logger }) => {
     const { video, description } = view.state.values;
     const file = video.value.files?.[0];
-    if (!file || (file.mimetype && !file.mimetype.startsWith('video/'))) {
-      await ack({ response_action: 'errors', errors: { video: 'Please attach a video.' } });
+    if (!file || (file.mimetype && !isProofType(file.mimetype))) {
+      await ack({ response_action: 'errors', errors: { video: 'Please attach a video or a screenshot.' } });
       return;
     }
     const checkinId = Number(view.private_metadata);
     const saved = db.submitCheckin(checkinId, body.user.id, {
       fileId: file.id,
+      fileType: file.mimetype,
       description: description.value.value,
     });
     await ack();
     await client.chat.postMessage({
       channel: body.user.id,
       text: saved
-        ? ":white_check_mark: Progress logged! If you haven't yet, commit and push to GitHub. Back to locking in!\nTo ask for this video to be deleted later, send me `delete video " + checkinId + '`.'
+        ? ":white_check_mark: Progress logged! If you haven't yet, commit and push to GitHub. Back to locking in!\nTo ask for this upload to be deleted later, send me `delete video " + checkinId + '`.'
         : "That check-in was already logged.",
     });
     if (!saved) return;

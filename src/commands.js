@@ -1,5 +1,5 @@
 import { startLockin, stopLockin, findUsersLockin, huddleOf } from './lockins.js';
-import { addCurrentParticipants, findChannelHuddle } from './huddles.js';
+import { addCurrentParticipants, findChannelHuddle, postRules } from './huddles.js';
 import { canUse, NOT_ALLOWED } from './admins.js';
 import { postSummary, trackText } from './summary.js';
 
@@ -16,7 +16,7 @@ const info = (cmd) =>
     '*Lockin* tracks how long people stay in a huddle.',
     `Start a huddle in a channel and run \`${cmd} start\` there. The bot records when each person joins and leaves.`,
     `When everyone leaves (or someone runs \`${cmd} stop\`), it posts how long the lock-in lasted and how long each person was in.`,
-    'After every hour you spend in the huddle, the bot DMs you to log a short video and description of your progress.',
+    'After every hour you spend in the huddle, the bot DMs you to log a short video or screenshot and a description of your progress.',
   ].join('\n');
 
 const huddleLookupErrors = {
@@ -65,7 +65,8 @@ export function registerCommands(app) {
       }
 
       await say("Got it! I'm tracking the huddle in this channel right now.", true);
- 
+      await postRules(client, logger, lockin);
+
       addCurrentParticipants(client, lockin, huddle.participants)
         .then((n) => logger.info(`lock-in ${lockin.id}: ${n} people were already in the huddle`))
         .catch((err) => logger.warn(`could not scan current participants: ${err.data?.error ?? err.message}`));
