@@ -2,7 +2,7 @@ import { applyHuddleState, huddleOf, markJoined } from './lockins.js';
 import { allActiveLockins, openAttendanceForLockin } from './db.js';
 import { postSummary } from './summary.js';
 
-const RULES_URL = 'https://slacklockin.ckacha.dev';
+const RULES_URL = 'https://lockin.ckacha.dev';
 
 async function greet(client, logger, lockin, userId) {
   if (!lockin.thread_ts) return;

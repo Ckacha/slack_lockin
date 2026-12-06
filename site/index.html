@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>lockin</title>
+    <meta name="description" content="hop in a huddle and get some work done. the bot keeps track of who's there and shows who actually locked in." />
+    <link rel="icon" href="/bot.webp" type="image/webp" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img class="logo" src="/bot.webp" alt="" width="160" height="160" />
+        <h1>lockin</h1>
+        <p>hop in a huddle and get some work done. the bot keeps track of who's there, checks on you every hour, and shows who actually locked in at the end.</p>
+      </header>
+
+      <ol class="steps">
+        <li>
+          <h2>start a huddle</h2>
+          <p>Start a huddle in the channel and run <code>/lockin-frfrfr start</code>.</p>
+        </li>
+        <li>
+          <h2>join in</h2>
+          <p>The bot says hi to everyone who joins and keeps track of how long they stay.</p>
+        </li>
+        <li>
+          <h2>check in every hour</h2>
+          <p>Every hour you're in, the bot DMs you. Send a short video and a few lines about what you did, then commit and push to GitHub.</p>
+        </li>
+        <li>
+          <h2>see who locked in</h2>
+          <p>When everyone leaves, the bot posts how long the lock-in lasted and how long each person stayed.</p>
+        </li>
+      </ol>
+
+      <footer>
+        Only <code>@lockin-team</code> can start lock-ins. Want a check-in video deleted? DM the bot
+        <code>delete video 12</code>.
+      </footer>
+    </main>
+  </body>
+</html>
