@@ -9,7 +9,8 @@ db.exec(`
     channel_id TEXT,               -- where /lockin start was run; summary is posted here
     started_by TEXT    NOT NULL,
     started_at INTEGER NOT NULL,   -- unix ms
-    ended_at   INTEGER             -- NULL while running
+    ended_at   INTEGER,            -- NULL while running
+    thread_ts  TEXT                -- the huddle's message; its thread is the huddle chat
   );
   CREATE TABLE IF NOT EXISTS attendance (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -18,13 +19,67 @@ db.exec(`
     joined_at INTEGER NOT NULL,
     left_at   INTEGER              -- NULL while still in the huddle
   );
+  CREATE TABLE IF NOT EXISTS checkins (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    lockin_id    INTEGER NOT NULL REFERENCES lockins(id),
+    user_id      TEXT    NOT NULL,
+    hour         INTEGER NOT NULL,  -- 1 = after their first hour in the huddle
+    prompted_at  INTEGER NOT NULL,
+    submitted_at INTEGER,           -- NULL until they fill out the form
+    file_id      TEXT,              -- Slack file ID of the video
+    description  TEXT,
+    UNIQUE (lockin_id, user_id, hour)
+  );
+  -- Copies of a check-in's video that the bot uploaded, so only the bot (or a workspace admin) can delete them.
+  CREATE TABLE IF NOT EXISTS video_copies (
+    file_id    TEXT PRIMARY KEY,
+    checkin_id INTEGER NOT NULL REFERENCES checkins(id)
+  );
   CREATE INDEX IF NOT EXISTS idx_attendance_lockin ON attendance(lockin_id);
   CREATE INDEX IF NOT EXISTS idx_attendance_user ON attendance(user_id);
 `);
 
+// Databases made before thread_ts existed need the column added.
+if (!db.prepare('PRAGMA table_info(lockins)').all().some((c) => c.name === 'thread_ts')) {
+  db.exec('ALTER TABLE lockins ADD COLUMN thread_ts TEXT');
+}
+
+const checkinColumns = db.prepare('PRAGMA table_info(checkins)').all().map((c) => c.name);
+for (const column of ['delete_requested_at', 'video_deleted_at']) {
+  if (!checkinColumns.includes(column)) db.exec(`ALTER TABLE checkins ADD COLUMN ${column} INTEGER`);
+}
+
 const q = {
+  createCheckin: db.prepare(
+    'INSERT OR IGNORE INTO checkins (lockin_id, user_id, hour, prompted_at) VALUES (?, ?, ?, ?)',
+  ),
+  deleteCheckin: db.prepare('DELETE FROM checkins WHERE id = ?'),
+  getCheckin: db.prepare('SELECT * FROM checkins WHERE id = ?'),
+  submitCheckin: db.prepare(`
+    UPDATE checkins SET submitted_at = ?, file_id = ?, description = ?
+    WHERE id = ? AND user_id = ? AND submitted_at IS NULL
+  `),
+  setDeleteRequested: db.prepare('UPDATE checkins SET delete_requested_at = ? WHERE id = ?'),
+  markVideoDeleted: db.prepare(
+    'UPDATE checkins SET video_deleted_at = ?, delete_requested_at = NULL, file_id = NULL WHERE id = ?',
+  ),
+  addVideoCopy: db.prepare('INSERT INTO video_copies (file_id, checkin_id) VALUES (?, ?)'),
+  removeVideoCopy: db.prepare('DELETE FROM video_copies WHERE file_id = ?'),
+  videoCopies: db.prepare('SELECT file_id FROM video_copies WHERE checkin_id = ? ORDER BY rowid'),
+  pendingCheckin: db.prepare(
+    'SELECT 1 FROM checkins WHERE user_id = ? AND submitted_at IS NULL LIMIT 1',
+  ),
+  recentCheckins: db.prepare('SELECT * FROM checkins WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+  allUserStats: db.prepare(`
+    SELECT user_id,
+           SUM(COALESCE(left_at, :now) - joined_at) AS ms,
+           (SELECT COUNT(*) FROM checkins c WHERE c.user_id = a.user_id) AS prompted,
+           (SELECT COUNT(submitted_at) FROM checkins c WHERE c.user_id = a.user_id) AS submitted
+    FROM attendance a GROUP BY user_id ORDER BY ms DESC
+  `),
+
   createLockin: db.prepare(
-    'INSERT INTO lockins (call_id, channel_id, started_by, started_at) VALUES (?, ?, ?, ?)',
+    'INSERT INTO lockins (call_id, channel_id, started_by, started_at, thread_ts) VALUES (?, ?, ?, ?, ?)',
   ),
   endLockin: db.prepare('UPDATE lockins SET ended_at = ? WHERE id = ? AND ended_at IS NULL'),
   getLockin: db.prepare('SELECT * FROM lockins WHERE id = ?'),
@@ -42,6 +97,7 @@ const q = {
   openAttendance: db.prepare(
     'SELECT * FROM attendance WHERE lockin_id = ? AND user_id = ? AND left_at IS NULL',
   ),
+  anyAttendance: db.prepare('SELECT 1 FROM attendance WHERE lockin_id = ? AND user_id = ? LIMIT 1'),
   openAttendanceForLockin: db.prepare(
     'SELECT * FROM attendance WHERE lockin_id = ? AND left_at IS NULL',
   ),
@@ -62,8 +118,26 @@ const q = {
   `),
 };
 
-export const createLockin = (callId, channelId, userId, at) =>
-  Number(q.createLockin.run(callId, channelId ?? null, userId, at).lastInsertRowid);
+// Returns the new id, or null if this hour was already prompted.
+export const createCheckin = (lockinId, userId, hour, at) => {
+  const res = q.createCheckin.run(lockinId, userId, hour, at);
+  return res.changes ? Number(res.lastInsertRowid) : null;
+};
+export const deleteCheckin = (id) => q.deleteCheckin.run(id);
+export const getCheckin = (id) => q.getCheckin.get(id);
+export const submitCheckin = (id, userId, { fileId, description }, at = Date.now()) =>
+  q.submitCheckin.run(at, fileId, description, id, userId).changes > 0;
+export const setDeleteRequested = (id, at) => q.setDeleteRequested.run(at, id);
+export const markVideoDeleted = (id, at = Date.now()) => q.markVideoDeleted.run(at, id);
+export const addVideoCopy = (checkinId, fileId) => q.addVideoCopy.run(fileId, checkinId);
+export const removeVideoCopy = (fileId) => q.removeVideoCopy.run(fileId);
+export const videoCopies = (checkinId) => q.videoCopies.all(checkinId).map((r) => r.file_id);
+export const hasPendingCheckin = (userId) => Boolean(q.pendingCheckin.get(userId));
+export const recentCheckins = (userId, limit) => q.recentCheckins.all(userId, limit);
+export const allUserStats = (now = Date.now()) => q.allUserStats.all({ now });
+
+export const createLockin = (callId, channelId, userId, at, threadTs) =>
+  Number(q.createLockin.run(callId, channelId ?? null, userId, at, threadTs ?? null).lastInsertRowid);
 export const endLockin = (id, at) => q.endLockin.run(at, id);
 export const getLockin = (id) => q.getLockin.get(id);
 export const activeLockinByCall = (callId) => q.activeByCall.get(callId);
@@ -74,6 +148,7 @@ export const addJoin = (lockinId, userId, at) => q.addJoin.run(lockinId, userId,
 export const closeAttendance = (id, at) => q.closeAttendance.run(at, id);
 export const closeAllAttendance = (lockinId, at) => q.closeAllAttendance.run(at, lockinId);
 export const openAttendance = (lockinId, userId) => q.openAttendance.get(lockinId, userId);
+export const hasAttended = (lockinId, userId) => Boolean(q.anyAttendance.get(lockinId, userId));
 export const openAttendanceForLockin = (lockinId) => q.openAttendanceForLockin.all(lockinId);
 export const openAttendanceForUser = (userId) => q.openAttendanceForUser.get(userId);
 export const attendanceSummary = (lockinId, now = Date.now()) =>

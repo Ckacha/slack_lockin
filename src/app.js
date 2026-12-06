@@ -1,6 +1,8 @@
 import bolt from '@slack/bolt';
 import { registerHuddleTracking, reconcileActiveLockins } from './huddles.js';
 import { registerCommands } from './commands.js';
+import { registerAdminDms } from './admins.js';
+import { registerCheckins, startCheckinTimer } from './checkins.js';
 
 const { App, LogLevel } = bolt;
 
@@ -13,7 +15,10 @@ const app = new App({
 
 registerHuddleTracking(app);
 registerCommands(app);
+registerAdminDms(app);
+registerCheckins(app);
 
 await app.start();
 await reconcileActiveLockins(app.client, app.logger);
+await startCheckinTimer(app.client, app.logger);
 app.logger.info('lockin bot running');
