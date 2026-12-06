@@ -30,15 +30,27 @@ export const canUse = async (client, logger, userId) =>
   isOwner(userId) || (await teamMembers(client, logger)).has(userId);
 export const NOT_ALLOWED = `Sorry, only people in @${TEAM_HANDLE} can use this bot.`;
 
-const help = [
+const SLASH = process.env.LOCKIN_COMMAND || '/lockin';
+const USER_HELP = [
+  '*help*: show this list',
   `*team*: see who can use the bot (members of @${TEAM_HANDLE}, changed in Slack)`,
-  '*stats*: everyone\'s hours and check-ins (owner only)',
-  '*stats @someone*: their recent check-ins (owner only)',
-  '*video 12*: see the video or screenshot from check-in 12 (owner only)',
-  '*site*: get a login link for the check-in video page (owner only)',
-  '*approve delete 12* / *deny delete 12*: answer a deletion request (owner only)',
-  '*delete video 12*: ask for your own check-in upload to be deleted (anyone)',
-].join('\n');
+  '*delete video 12*: ask for your own check-in upload to be deleted',
+];
+const OWNER_HELP = [
+  "*stats*: everyone's time locked in and check-ins",
+  '*stats @someone*: their recent check-ins',
+  '*video 12*: see the video or screenshot from check-in 12',
+  '*site*: get a login link for the check-ins page',
+  '*approve delete 12* / *deny delete 12*: answer a deletion request',
+];
+const SLASH_HELP = `*In a channel:* ${['start', 'track', 'stop', 'info'].map((s) => `\`${SLASH} ${s}\``).join(', ')} (stop is owner only)`;
+
+function helpText(userId, unknown) {
+  const lines = [unknown ? "I don't know that one. Here's what you can send me:" : "*Here's what you can send me:*", ...USER_HELP];
+  if (isOwner(userId)) lines.push('', '*Owner only:*', ...OWNER_HELP);
+  lines.push('', SLASH_HELP);
+  return lines.join('\n');
+}
 
 const USE_BUTTON = 'To log your progress, press *Log my progress* on my last check-in message and attach your video or screenshot there.';
 
@@ -51,7 +63,7 @@ async function statsReply({ message, text, client, context, logger }) {
   const user = text.match(/^stats\s+<@([A-Z0-9]+)(?:\|[^>]*)?>$/i);
   if (user) return userStatsText(user[1]);
   const video = text.match(/^video\s+(\d+)$/i);
-  if (!video) return help;
+  if (!video) return helpText(message.user, true);
   try {
     return await sendVideo({ client, token: context.botToken, channel: message.channel, checkinId: Number(video[1]) });
   } catch (err) {
@@ -83,8 +95,10 @@ async function deletionReply({ message, text, client, logger }) {
 }
 
 async function teamReply({ message, text, client, logger }) {
-  if (!(await canUse(client, logger, message.user))) return NOT_ALLOWED;
-  if (!/^team$/i.test(text)) return help;
+  if (!(await canUse(client, logger, message.user))) {
+    return `${NOT_ALLOWED} You can still ask for your own check-in upload to be deleted: send \`delete video 12\`.`;
+  }
+  if (!/^team$/i.test(text)) return helpText(message.user, Boolean(text) && !/^help$/i.test(text));
   const ids = [...new Set([process.env.OWNER_USER_ID, ...(await teamMembers(client, logger))])].filter(Boolean);
   return `*Who can use the bot* (members of @${TEAM_HANDLE}):\n${ids.map((id) => `• <@${id}>${isOwner(id) ? ' (owner)' : ''}`).join('\n')}`;
 }

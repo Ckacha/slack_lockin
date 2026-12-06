@@ -2,7 +2,8 @@ import { allUserStats, recentCheckins } from './db.js';
 import { formatDuration } from './summary.js';
 
 const RECENT = 10;
-export const escapeText = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+export const checkinLabel = (c) => `lock-in #${c.lockin_id}${c.hour > 1 ? `, part ${c.hour}` : ''}`;
+export const escapeText =(s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 export function statsText(now = Date.now()) {
   const rows = allUserStats(now);
@@ -21,7 +22,7 @@ export function userStatsText(userId, now = Date.now()) {
     const when = `<!date^${Math.floor(c.prompted_at / 1000)}^{date_short} {time}|${new Date(c.prompted_at).toISOString()}>`;
     const video = c.video_deleted_at ? 'video deleted' : `video: \`video ${c.id}\``;
     const what = c.submitted_at ? `${escapeText(c.description)} (${video})` : '_not filled out_';
-    return `• ${when}, hour ${c.hour}: ${what}`;
+    return `• ${when}, ${checkinLabel(c)}: ${what}`;
   });
   return [
     `<@${userId}> *${formatDuration(stats.ms)}* locked in, ${stats.submitted}/${stats.prompted} check-ins done`,

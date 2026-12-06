@@ -1,4 +1,4 @@
-import { applyHuddleState, huddleOf, markJoined } from './lockins.js';
+import { applyHuddleState, huddleOf, markJoined, stopLockin } from './lockins.js';
 import { allActiveLockins, openAttendanceForLockin } from './db.js';
 import { postSummary } from './summary.js';
 
@@ -6,9 +6,9 @@ const RULES_URL = 'https://lockin.ckacha.dev';
 
 const RULES = [
   'Stay in the huddle while you work. I count how long each person is in.',
-  "Every hour you're in, I'll DM you. Send a short video and a few lines about what you got done.",
+  "When the lock-in ends, or after you've been out of the huddle for 30 minutes, I'll DM you. Send a short video or a screenshot and a few lines about what you got done.",
   'Commit and push to your GitHub repo at every check-in.',
-  'When everyone leaves, I post how long the lock-in lasted and how long each person stayed.',
+  'When the huddle ends, I post how long the lock-in lasted and how long each person stayed.',
 ];
 
 export async function postRules(client, logger, lockin) {
@@ -29,24 +29,67 @@ export async function postRules(client, logger, lockin) {
   }
 }
 
-async function greet(client, logger, lockin, userId) {
+async function whisper(client, logger, lockin, userId, text) {
   if (!lockin.thread_ts) return;
   try {
-    await client.chat.postEphemeral({
-      channel: lockin.channel_id,
-      thread_ts: lockin.thread_ts,
-      user: userId,
-      text: `Hi <@${userId}>! This huddle is a lock-in, so I'm tracking how long you're here. The rules are at the top of this thread and at <${RULES_URL}|lockin.ckacha.dev>.`,
-    });
+    await client.chat.postEphemeral({ channel: lockin.channel_id, thread_ts: lockin.thread_ts, user: userId, text });
   } catch (err) {
-    logger.warn(`could not greet ${userId}: ${err.data?.error ?? err.message}`);
+    logger.warn(`could not message ${userId} in lock-in ${lockin.id}: ${err.data?.error ?? err.message}`);
   }
 }
 
+const greeting = (userId) =>
+  `Hi <@${userId}>! This huddle is a lock-in, so I'm tracking how long you're here. The rules are at the top of this thread and at <${RULES_URL}|lockin.ckacha.dev>.`;
+
+const comeBack = (userId) =>
+  `Hey <@${userId}>, you left the lock-in huddle! Make sure to join back :D If you're not back within 30 minutes, I'll DM you to send proof of what you got done.`;
+
 async function handleState(client, logger, userId, profile) {
-  const { ended, firstJoin } = applyHuddleState(userId, profile);
-  for (const lockinId of ended) await postSummary(client, lockinId, logger);
-  if (firstJoin) await greet(client, logger, firstJoin, userId);
+  const { firstJoin, left, emptied } = applyHuddleState(userId, profile);
+  if (emptied) await endIfHuddleOver(client, logger, emptied);
+  if (left) await whisper(client, logger, left, userId, comeBack(userId));
+  if (firstJoin) await whisper(client, logger, firstJoin, userId, greeting(userId));
+}
+
+export async function endLockin(client, logger, lockinId, at = Date.now()) {
+  if (stopLockin(lockinId, at)) await postSummary(client, lockinId, logger);
+}
+
+async function huddleEndedAt(client, lockin) {
+  const res = await client.conversations.history({
+    channel: lockin.channel_id,
+    latest: lockin.thread_ts,
+    inclusive: true,
+    limit: 1,
+  });
+  const msg = res.messages?.find((m) => m.ts === lockin.thread_ts);
+  if (!msg) throw new Error('huddle message not found');
+  const { room } = msg;
+  if (!room?.has_ended && !room?.date_end) return null;
+  return room.date_end ? Math.max(room.date_end * 1000, lockin.started_at) : Date.now();
+}
+
+async function endIfHuddleOver(client, logger, lockin) {
+  let endedAt;
+  try {
+    if (!lockin.thread_ts) throw new Error('no huddle message saved');
+    endedAt = await huddleEndedAt(client, lockin);
+  } catch (err) {
+    logger.warn(`could not check the huddle for lock-in ${lockin.id}: ${err.data?.error ?? err.message}`);
+    if (openAttendanceForLockin(lockin.id).length === 0) endedAt = Date.now();
+  }
+  if (endedAt) await endLockin(client, logger, lockin.id, Math.min(endedAt, Date.now()));
+}
+
+const HUDDLE_CHECK_MS = 60 * 1000;
+
+export function startHuddleWatcher(client, logger) {
+  const check = async () => {
+    for (const lockin of allActiveLockins()) await endIfHuddleOver(client, logger, lockin);
+  };
+  const tick = () => check().catch((err) => logger.error(`huddle check failed: ${err.message}`));
+  setInterval(tick, HUDDLE_CHECK_MS);
+  return tick();
 }
 
 const MAX_HISTORY_PAGES = 5;

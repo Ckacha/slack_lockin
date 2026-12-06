@@ -23,21 +23,21 @@ export function markJoined(lockinId, userId, at = Date.now()) {
 
 export function stopLockin(lockinId, at = Date.now()) {
   db.closeAllAttendance(lockinId, at);
-  db.endLockin(lockinId, at);
+  return db.endLockin(lockinId, at).changes > 0;
 }
 
 export function applyHuddleState(userId, profile, at = Date.now()) {
   const { inHuddle, callId } = huddleOf(profile);
-  const ended = [];
   let firstJoin = null;
+  let left = null; 
+  let emptied = null; 
 
   const open = db.openAttendanceForUser(userId);
   if (open && (!inHuddle || open.call_id !== callId)) {
     db.closeAttendance(open.id, at);
-    if (db.openAttendanceForLockin(open.lockin_id).length === 0) {
-      db.endLockin(open.lockin_id, at);
-      ended.push(open.lockin_id);
-    }
+    const lockin = db.getLockin(open.lockin_id);
+    if (db.openAttendanceForLockin(open.lockin_id).length === 0) emptied = lockin;
+    else left = lockin;
   }
 
   if (inHuddle && callId) {
@@ -47,11 +47,7 @@ export function applyHuddleState(userId, profile, at = Date.now()) {
       markJoined(lockin.id, userId, at);
     }
   }
-  return { ended, firstJoin };
+  return { firstJoin, left, emptied };
 }
 
-export function findUsersLockin(userId) {
-  const open = db.openAttendanceForUser(userId);
-  if (open) return db.getLockin(open.lockin_id);
-  return db.activeLockinStartedBy(userId) ?? null;
-}
+export const findChannelLockin = (channelId) => db.activeLockinInChannel(channelId) ?? null;

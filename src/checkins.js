@@ -1,18 +1,22 @@
 import * as db from './db.js';
-import { escapeText } from './stats.js';
+import { escapeText, checkinLabel } from './stats.js';
+import { formatDuration } from './summary.js';
 
-const HOUR = 60 * 60 * 1000;
-const TICK = 60 * 1000;
+const MINUTE = 60 * 1000;
+const TICK = MINUTE;
+const AWAY_MS = 30 * MINUTE;
+const MIN_LOCKED_IN_MS = 5 * MINUTE;
+const ENDED_WINDOW_MS = 2 * 60 * MINUTE;
 const OPEN = 'checkin_open';
 const SUBMIT = 'checkin_submit';
 const UPLOAD_TYPES = ['mp4', 'mov', 'webm', 'm4v', 'png', 'jpg', 'gif'];
 export const isProofType = (mimetype) => /^(video|image)\//.test(mimetype ?? '') && mimetype !== 'image/svg+xml';
 
-async function sendPrompt(client, checkinId, userId, hour) {
-  const time = hour === 1 ? "it's been an hour" : `that's ${hour} hours locked in`;
-  const text = `Hey, ${time}! Upload a short video or a screenshot showing what you've been able to complete so far, and write a bit about it.`;
+async function sendPrompt(client, checkinId, row) {
+  const why = row.ended_at ? 'The lock-in is over' : "You've been out of the lock-in huddle for a while";
+  const text = `${why}, nice work! You were locked in for ${formatDuration(row.ms)}. Upload a short video or a screenshot showing what you got done, and write a bit about it.`;
   await client.chat.postMessage({
-    channel: userId,
+    channel: row.user_id,
     text,
     blocks: [
       {
@@ -35,19 +39,22 @@ async function sendPrompt(client, checkinId, userId, hour) {
   });
 }
 
+const isDue = (row, now) =>
+  !row.still_here &&
+  row.ms >= MIN_LOCKED_IN_MS &&
+  (row.ended_at != null || row.last_left <= now - AWAY_MS) &&
+  (row.last_prompted == null || row.last_prompted < row.last_left);
+
 export async function promptDueCheckins(client, logger, now = Date.now()) {
-  for (const lockin of db.allActiveLockins()) {
-    for (const row of db.attendanceSummary(lockin.id, now)) {
-      const hour = Math.floor(row.ms / HOUR);
-      if (!row.still_here || hour < 1) continue;
-      const id = db.createCheckin(lockin.id, row.user_id, hour, now);
-      if (!id) continue; 
-      try {
-        await sendPrompt(client, id, row.user_id, hour);
-      } catch (err) {
-        db.deleteCheckin(id); 
-        logger.warn(`could not send check-in to ${row.user_id}: ${err.data?.error ?? err.message}`);
-      }
+  for (const row of db.proofCandidates(now - ENDED_WINDOW_MS, now)) {
+    if (!isDue(row, now)) continue;
+    const id = db.createCheckin(row.lockin_id, row.user_id, row.prompts + 1, now);
+    if (!id) continue;
+    try {
+      await sendPrompt(client, id, row);
+    } catch (err) {
+      db.deleteCheckin(id);
+      logger.warn(`could not send check-in to ${row.user_id}: ${err.data?.error ?? err.message}`);
     }
   }
 }
@@ -93,7 +100,7 @@ async function copyVideo({ client, token, checkin, share = {} }) {
 export async function sendVideo({ client, token, channel, checkinId }) {
   const checkin = db.getCheckin(checkinId);
   if (!checkin?.file_id) return `There's no video for check-in ${checkinId}.`;
-  const comment = `<@${checkin.user_id}>, hour ${checkin.hour}: ${escapeText(checkin.description)}`;
+  const comment = `<@${checkin.user_id}>, ${checkinLabel(checkin)}: ${escapeText(checkin.description)}`;
   await copyVideo({ client, token, checkin, share: { channel_id: channel, initial_comment: comment } });
   return null;
 }

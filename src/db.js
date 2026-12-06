@@ -23,7 +23,7 @@ db.exec(`
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     lockin_id    INTEGER NOT NULL REFERENCES lockins(id),
     user_id      TEXT    NOT NULL,
-    hour         INTEGER NOT NULL,  -- 1 = after their first hour in the huddle
+    hour         INTEGER NOT NULL,  -- check-in number within the lock-in for this person (1, 2, ...); was the hour number when check-ins were hourly
     prompted_at  INTEGER NOT NULL,
     submitted_at INTEGER,           -- NULL until they fill out the form
     file_id      TEXT,              -- Slack file ID of the video
@@ -77,9 +77,20 @@ const q = {
     'SELECT 1 FROM checkins WHERE user_id = ? AND submitted_at IS NULL LIMIT 1',
   ),
   recentCheckins: db.prepare('SELECT * FROM checkins WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
-  submittedCheckins: db.prepare(
-    'SELECT * FROM checkins WHERE submitted_at IS NOT NULL ORDER BY submitted_at DESC LIMIT ?',
-  ),
+  proofCandidates: db.prepare(`
+    SELECT a.lockin_id, a.user_id, l.ended_at,
+           MAX(a.left_at IS NULL) AS still_here,
+           MAX(a.left_at) AS last_left,
+           SUM(COALESCE(a.left_at, :now) - a.joined_at) AS ms,
+           (SELECT MAX(prompted_at) FROM checkins c WHERE c.lockin_id = a.lockin_id AND c.user_id = a.user_id) AS last_prompted,
+           (SELECT COUNT(*) FROM checkins c WHERE c.lockin_id = a.lockin_id AND c.user_id = a.user_id) AS prompts
+    FROM attendance a JOIN lockins l ON l.id = a.lockin_id
+    WHERE l.ended_at IS NULL OR l.ended_at > :since
+    GROUP BY a.lockin_id, a.user_id
+  `),
+  recentLockins: db.prepare('SELECT * FROM lockins ORDER BY started_at DESC LIMIT ?'),
+  checkinsForLockin: db.prepare('SELECT * FROM checkins WHERE lockin_id = ? ORDER BY prompted_at, id'),
+  peopleInLockin: db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM attendance WHERE lockin_id = ?'),
 
   createSession: db.prepare('INSERT INTO web_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)'),
   getSession: db.prepare('SELECT * FROM web_sessions WHERE token_hash = ? AND expires_at > ?'),
@@ -99,8 +110,8 @@ const q = {
   endLockin: db.prepare('UPDATE lockins SET ended_at = ? WHERE id = ? AND ended_at IS NULL'),
   getLockin: db.prepare('SELECT * FROM lockins WHERE id = ?'),
   activeByCall: db.prepare('SELECT * FROM lockins WHERE call_id = ? AND ended_at IS NULL'),
-  activeStartedBy: db.prepare(
-    'SELECT * FROM lockins WHERE started_by = ? AND ended_at IS NULL ORDER BY started_at DESC',
+  activeInChannel: db.prepare(
+    'SELECT * FROM lockins WHERE channel_id = ? AND ended_at IS NULL ORDER BY started_at DESC',
   ),
   allActive: db.prepare('SELECT * FROM lockins WHERE ended_at IS NULL'),
 
@@ -133,7 +144,6 @@ const q = {
   `),
 };
 
-// Returns the new id, or null if this hour was already prompted.
 export const createCheckin = (lockinId, userId, hour, at) => {
   const res = q.createCheckin.run(lockinId, userId, hour, at);
   return res.changes ? Number(res.lastInsertRowid) : null;
@@ -150,7 +160,13 @@ export const videoCopies = (checkinId) => q.videoCopies.all(checkinId).map((r) =
 export const hasPendingCheckin = (userId) => Boolean(q.pendingCheckin.get(userId));
 export const recentCheckins = (userId, limit) => q.recentCheckins.all(userId, limit);
 export const allUserStats = (now = Date.now()) => q.allUserStats.all({ now });
-export const submittedCheckins = (limit) => q.submittedCheckins.all(limit);
+export const recentSessions = (limit) =>
+  q.recentLockins.all(limit).map((lockin) => ({
+    lockin,
+    checkins: q.checkinsForLockin.all(lockin.id),
+    people: q.peopleInLockin.get(lockin.id).n,
+  }));
+export const proofCandidates = (since, now = Date.now()) => q.proofCandidates.all({ since, now });
 
 export const createSession = (tokenHash, userId, expiresAt) => q.createSession.run(tokenHash, userId, expiresAt);
 export const getSession = (tokenHash, now = Date.now()) => q.getSession.get(tokenHash, now);
@@ -162,7 +178,7 @@ export const createLockin = (callId, channelId, userId, at, threadTs) =>
 export const endLockin = (id, at) => q.endLockin.run(at, id);
 export const getLockin = (id) => q.getLockin.get(id);
 export const activeLockinByCall = (callId) => q.activeByCall.get(callId);
-export const activeLockinStartedBy = (userId) => q.activeStartedBy.get(userId);
+export const activeLockinInChannel = (channelId) => q.activeInChannel.get(channelId);
 export const allActiveLockins = () => q.allActive.all();
 
 export const addJoin = (lockinId, userId, at) => q.addJoin.run(lockinId, userId, at);

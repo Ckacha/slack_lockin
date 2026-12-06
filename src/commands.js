@@ -1,13 +1,13 @@
-import { startLockin, stopLockin, findUsersLockin, huddleOf } from './lockins.js';
-import { addCurrentParticipants, findChannelHuddle, postRules } from './huddles.js';
-import { canUse, NOT_ALLOWED } from './admins.js';
-import { postSummary, trackText } from './summary.js';
+import { startLockin, findChannelLockin, huddleOf } from './lockins.js';
+import { addCurrentParticipants, endLockin, findChannelHuddle, postRules } from './huddles.js';
+import { canUse, isOwner, NOT_ALLOWED } from './admins.js';
+import { trackText } from './summary.js';
 
 const help = (cmd) =>
   [
     `*${cmd} start*: track the huddle going in this channel`,
     `*${cmd} track*: see how many lock-ins are running right now`,
-    `*${cmd} stop*: end tracking now and post the results`,
+    `*${cmd} stop*: end the lock-in in this channel now and post the results (owner only)`,
     `*${cmd} info*: how the bot works`,
   ].join('\n');
 
@@ -15,8 +15,8 @@ const info = (cmd) =>
   [
     '*Lockin* tracks how long people stay in a huddle.',
     `Start a huddle in a channel and run \`${cmd} start\` there. The bot records when each person joins and leaves.`,
-    `When everyone leaves (or someone runs \`${cmd} stop\`), it posts how long the lock-in lasted and how long each person was in.`,
-    'After every hour you spend in the huddle, the bot DMs you to log a short video or screenshot and a description of your progress.',
+    `When the huddle ends (or the owner runs \`${cmd} stop\`), it posts how long the lock-in lasted and how long each person was in.`,
+    "When the lock-in ends, or after you've been out of the huddle for 30 minutes, the bot DMs you to log a short video or screenshot and a description of what you did.",
   ].join('\n');
 
 const huddleLookupErrors = {
@@ -74,10 +74,10 @@ export function registerCommands(app) {
     }
 
     if (sub === 'stop') {
-      const lockin = findUsersLockin(userId);
-      if (!lockin) return say("You're not in a lock-in that's being tracked.");
-      stopLockin(lockin.id);
-      await postSummary(client, lockin.id, logger);
+      if (!isOwner(userId)) return say('Only the owner can stop a lock-in. It ends by itself when the huddle ends.');
+      const lockin = findChannelLockin(command.channel_id);
+      if (!lockin) return say("There's no lock-in running in this channel.");
+      await endLockin(client, logger, lockin.id);
       return say('Lock-in stopped. Results posted.');
     }
 

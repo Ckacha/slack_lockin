@@ -3,14 +3,14 @@ import { Readable } from 'node:stream';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { isOwner } from '../admins.js';
-import { getCheckin, submittedCheckins } from '../db.js';
+import { getCheckin, getLockin, recentSessions } from '../db.js';
 import { isProofType, openVideo } from '../checkins.js';
 import { SITE_URL, clearExpiredSessions, endSession, redeemLoginLink, sessionUser } from './auth.js';
 import * as pages from './pages.js';
 
 const PORT = Number(process.env.SITE_PORT) || 8787;
 const SITE_DIR = resolve('site');
-const LIST_LIMIT = 200;
+const SESSION_LIMIT = 50;
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -94,13 +94,13 @@ async function handle(req, res, client) {
 
   if (path === '/videos' || path.startsWith('/videos/')) {
     if (!isOwner(sessionUser(req.headers.cookie))) return sendHtml(res, 401, pages.loginNeeded());
-    if (path === '/videos') return sendHtml(res, 200, await pages.videoList(client, submittedCheckins(LIST_LIMIT)));
+    if (path === '/videos') return sendHtml(res, 200, await pages.videoList(client, recentSessions(SESSION_LIMIT)));
 
     const match = path.match(/^\/videos\/(\d+)(\/file)?$/);
     const checkin = match && getCheckin(Number(match[1]));
     if (!checkin?.submitted_at) return sendHtml(res, 404, pages.message('not found', 'There is no check-in with that number.'));
     if (match[2]) return streamVideo(req, res, client, checkin.id);
-    return sendHtml(res, 200, await pages.videoPage(client, checkin));
+    return sendHtml(res, 200, await pages.videoPage(client, checkin, getLockin(checkin.lockin_id)));
   }
 
   return serveStatic(res, path);

@@ -1,5 +1,5 @@
 import bolt from '@slack/bolt';
-import { registerHuddleTracking, reconcileActiveLockins } from './huddles.js';
+import { registerHuddleTracking, reconcileActiveLockins, startHuddleWatcher } from './huddles.js';
 import { registerCommands } from './commands.js';
 import { registerAdminDms } from './admins.js';
 import { registerCheckins, startCheckinTimer } from './checkins.js';
@@ -21,6 +21,7 @@ registerCheckins(app);
 
 await app.start();
 await reconcileActiveLockins(app.client, app.logger);
+await startHuddleWatcher(app.client, app.logger);
 await startCheckinTimer(app.client, app.logger);
 startWebServer(app.client, app.logger);
 app.logger.info('lockin bot running');

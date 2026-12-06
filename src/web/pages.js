@@ -1,3 +1,6 @@
+import { formatDuration } from '../summary.js';
+import { checkinLabel } from '../stats.js';
+
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -7,18 +10,34 @@ const when = (ms) => {
   return `<time datetime="${date.toISOString()}">${esc(text)}</time>`;
 };
 
-const names = new Map();
-async function nameOf(client, userId) {
-  if (!names.has(userId)) {
+const slackNames = new Map();
+async function cachedName(key, lookup, fallback) {
+  if (!slackNames.has(key)) {
     try {
-      const { user } = await client.users.info({ user: userId });
-      names.set(userId, user.profile?.display_name || user.real_name || user.name || userId);
+      slackNames.set(key, await lookup());
     } catch {
-      return userId;
+      return fallback;
     }
   }
-  return names.get(userId);
+  return slackNames.get(key);
 }
+
+const nameOf = (client, userId) =>
+  cachedName(
+    `user:${userId}`,
+    async () => {
+      const { user } = await client.users.info({ user: userId });
+      return user.profile?.display_name || user.real_name || user.name || userId;
+    },
+    userId,
+  );
+
+const channelOf = (client, channelId) =>
+  cachedName(
+    `channel:${channelId}`,
+    async () => `#${(await client.conversations.info({ channel: channelId })).channel.name}`,
+    'unknown channel',
+  );
 
 const layout = (title, body) => `<!doctype html>
 <html lang="en">
@@ -51,40 +70,53 @@ const status = (c) => {
   return c.delete_requested_at ? `${watch} <span class="tag">deletion requested</span>` : watch;
 };
 
-export async function videoList(client, checkins) {
-  if (!checkins.length) return layout('check-ins', `${topBar('check-ins')}<p class="note">No check-ins yet.</p>`);
-  const rows = [];
-  for (const c of checkins) {
-    rows.push(`
-      <tr>
-        <td>${when(c.submitted_at)}</td>
-        <td>${esc(await nameOf(client, c.user_id))}</td>
-        <td>${c.hour}</td>
-        <td>${kind(c)}</td>
-        <td class="what">${esc(c.description)}</td>
-        <td>${status(c)}</td>
-      </tr>`);
+export async function videoList(client, sessions, now = Date.now()) {
+  if (!sessions.length) return layout('lock-ins', `${topBar('lock-ins')}<p class="note">No lock-ins yet.</p>`);
+  const sections = [];
+  for (const { lockin, checkins, people } of sessions) {
+    const length = lockin.ended_at
+      ? `lasted ${formatDuration(lockin.ended_at - lockin.started_at)}`
+      : `running for ${formatDuration(now - lockin.started_at)} <span class="tag">live</span>`;
+    const rows = [];
+    for (const c of checkins) {
+      const what = c.submitted_at ? esc(c.description) : '<span class="tag">no proof yet</span>';
+      rows.push(`
+        <tr>
+          <td>${esc(await nameOf(client, c.user_id))}${c.hour > 1 ? ` <span class="note">(part ${c.hour})</span>` : ''}</td>
+          <td>${c.submitted_at ? kind(c) : ''}</td>
+          <td class="what">${what}</td>
+          <td>${c.submitted_at ? status(c) : ''}</td>
+        </tr>`);
+    }
+    const table = rows.length
+      ? `<table class="videos">
+          <thead><tr><th>who</th><th>proof</th><th>what they did</th><th></th></tr></thead>
+          <tbody>${rows.join('')}</tbody>
+        </table>`
+      : '<p class="note">Nobody has been asked for proof yet.</p>';
+    sections.push(`
+      <section class="session">
+        <h2>${when(lockin.started_at)}</h2>
+        <p class="note">Lock-in #${lockin.id} in ${esc(await channelOf(client, lockin.channel_id))} · ${length} ·${people} ${people === 1 ? 'person' : 'people'}</p>
+        ${table}
+      </section>`);
   }
-  return layout(
-    'check-ins',
-    `${topBar('check-ins')}
-    <table class="videos">
-      <thead><tr><th>submitted</th><th>who</th><th>hour</th><th>proof</th><th>what they did</th><th></th></tr></thead>
-      <tbody>${rows.join('')}</tbody>
-    </table>`,
-  );
+  return layout('lock-ins', `${topBar('lock-ins')}${sections.join('')}`);
 }
 
-export async function videoPage(client, c) {
+export async function videoPage(client, c, lockin) {
+  const where = lockin
+    ? ` · lock-in in ${esc(await channelOf(client, lockin.channel_id))}, started ${when(lockin.started_at)}`
+    : '';
   const name = await nameOf(client, c.user_id);
   const src = `/videos/${c.id}/file`;
   let player = `<video controls preload="metadata" src="${src}"></video>`;
   if (c.video_deleted_at) player = `<p class="note">This ${kind(c)} was deleted.</p>`;
   else if (isImage(c)) player = `<a href="${src}"><img class="proof" src="${src}" alt="Screenshot from check-in ${c.id}" /></a>`;
   return layout(
-    `${name}, hour ${c.hour}`,
-    `${topBar(`${name}, hour ${c.hour}`, '/videos')}
-    <p class="note">Check-in ${c.id} · submitted ${when(c.submitted_at)}${c.delete_requested_at ? ' · <span class="tag">deletion requested</span>' : ''}</p>
+    `${name}, ${checkinLabel(c)}`,
+    `${topBar(`${name}, ${checkinLabel(c)}`, '/videos')}
+    <p class="note">Check-in ${c.id} · submitted ${when(c.submitted_at)}${where}${c.delete_requested_at ? ' · <span class="tag">deletion requested</span>' : ''}</p>
     ${player}
     <p class="what">${esc(c.description)}</p>`,
   );

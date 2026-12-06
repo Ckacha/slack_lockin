@@ -223,3 +223,16 @@ video {
   margin: 1rem 0;
   border-radius: 12px;
 }
+
+.session {
+  margin-bottom: 2.5rem;
+}
+
+.session h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.session .note {
+  margin: 0.2rem 0 0.75rem;
+}
