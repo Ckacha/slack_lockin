@@ -1,6 +1,6 @@
 import { hasPendingCheckin } from './db.js';
 import { statsText, userStatsText } from './stats.js';
-import { sendVideo, requestDeletion, decideDeletion } from './checkins.js';
+import { sendVideo, deletePicker, decideDeletions } from './checkins.js';
 import { createLoginLink } from './web/auth.js';
 
 export const isOwner = (userId) => Boolean(userId) && userId === process.env.OWNER_USER_ID;
@@ -30,20 +30,20 @@ export const canUse = async (client, logger, userId) =>
   isOwner(userId) || (await teamMembers(client, logger)).has(userId);
 export const NOT_ALLOWED = `Sorry, only people in @${TEAM_HANDLE} can use this bot.`;
 
-const SLASH = process.env.LOCKIN_COMMAND || '/lockin';
 const USER_HELP = [
   '*help*: show this list',
   `*team*: see who can use the bot (members of @${TEAM_HANDLE}, changed in Slack)`,
-  '*delete video 12*: ask for your own check-in upload to be deleted',
+  '*delete*: pick which of your uploads to delete, or delete them all',
 ];
 const OWNER_HELP = [
   "*stats*: everyone's time locked in and check-ins",
   '*stats @someone*: their recent check-ins',
   '*video 12*: see the video or screenshot from check-in 12',
   '*site*: get a login link for the check-ins page',
-  '*approve delete 12* / *deny delete 12*: answer a deletion request',
+  '*approve delete 12 13* / *deny delete 12 13*: answer deletion requests',
 ];
-const SLASH_HELP = `*In a channel:* ${['start', 'track', 'stop', 'info'].map((s) => `\`${SLASH} ${s}\``).join(', ')} (stop is owner only)`;
+const SLASH_HELP =
+  '*In a channel:* type `/lockin`, pick my command, then add `start`, `track`, `stop` (owner only) or `info`';
 
 function helpText(userId, unknown) {
   const lines = [unknown ? "I don't know that one. Here's what you can send me:" : "*Here's what you can send me:*", ...USER_HELP];
@@ -74,29 +74,22 @@ async function statsReply({ message, text, client, context, logger }) {
 }
 
 async function deletionReply({ message, text, client, logger }) {
-  const match = text.match(/^(?:(approve|deny)\s+delete|delete\s+video)\s+(\d+)$/i);
-  if (!match) {
-    return /^delete\b/i.test(text)
-      ? 'Send `delete video <number>`. The number is in the message I sent when you logged your progress.'
-      : undefined;
-  }
-  const decision = match[1]?.toLowerCase();
-  const checkinId = Number(match[2]);
-  if (decision && !isOwner(message.user)) return 'Only the owner can answer deletion requests.';
+  const decision = text.match(/^(approve|deny)\s+delete\s+(\d+(?:[\s,]+\d+)*)$/i);
+  if (!decision) return /^delete\b/i.test(text) ? deletePicker(message.user) : undefined;
+  if (!isOwner(message.user)) return 'Only the owner can answer deletion requests.';
+  const checkinIds = decision[2].split(/[\s,]+/).map(Number);
   try {
-    return decision
-      ? await decideDeletion({ client, checkinId, approve: decision === 'approve' })
-      : await requestDeletion({ client, checkinId, userId: message.user });
+    return await decideDeletions({ client, checkinIds, approve: decision[1].toLowerCase() === 'approve' });
   } catch (err) {
     const reason = err.data?.error ?? err.message;
-    logger.warn(`deletion for check-in ${checkinId} failed: ${reason}`);
+    logger.warn(`deletion for check-ins ${checkinIds.join(', ')} failed: ${reason}`);
     return `That didn't work (${reason}). Try again in a bit.`;
   }
 }
 
 async function teamReply({ message, text, client, logger }) {
   if (!(await canUse(client, logger, message.user))) {
-    return `${NOT_ALLOWED} You can still ask for your own check-in upload to be deleted: send \`delete video 12\`.`;
+    return `${NOT_ALLOWED} You can still ask for your uploads to be deleted: send \`delete\`.`;
   }
   if (!/^team$/i.test(text)) return helpText(message.user, Boolean(text) && !/^help$/i.test(text));
   const ids = [...new Set([process.env.OWNER_USER_ID, ...(await teamMembers(client, logger))])].filter(Boolean);

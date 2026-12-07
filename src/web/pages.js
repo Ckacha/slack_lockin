@@ -1,5 +1,5 @@
 import { formatDuration } from '../summary.js';
-import { checkinLabel } from '../stats.js';
+import { checkinLabel, isScreenshot, proofKind } from '../stats.js';
 
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -60,13 +60,10 @@ const topBar = (title, back) => `
     <form method="post" action="/logout"><button type="submit">log out</button></form>
   </div>`;
 
-// Check-ins from before screenshots were allowed have no file_type: they are videos.
-const isImage = (c) => Boolean(c.file_type?.startsWith('image/'));
-const kind = (c) => (isImage(c) ? 'screenshot' : 'video');
 
 const status = (c) => {
-  if (c.video_deleted_at) return `<span class="tag">${kind(c)} deleted</span>`;
-  const watch = `<a href="/videos/${c.id}">${isImage(c) ? 'view' : 'watch'}</a>`;
+  if (c.video_deleted_at) return `<span class="tag">${proofKind(c)} deleted</span>`;
+  const watch = `<a href="/videos/${c.id}">${isScreenshot(c) ? 'view' : 'watch'}</a>`;
   return c.delete_requested_at ? `${watch} <span class="tag">deletion requested</span>` : watch;
 };
 
@@ -83,7 +80,7 @@ export async function videoList(client, sessions, now = Date.now()) {
       rows.push(`
         <tr>
           <td>${esc(await nameOf(client, c.user_id))}${c.hour > 1 ? ` <span class="note">(part ${c.hour})</span>` : ''}</td>
-          <td>${c.submitted_at ? kind(c) : ''}</td>
+          <td>${c.submitted_at ? proofKind(c) : ''}</td>
           <td class="what">${what}</td>
           <td>${c.submitted_at ? status(c) : ''}</td>
         </tr>`);
@@ -111,8 +108,8 @@ export async function videoPage(client, c, lockin) {
   const name = await nameOf(client, c.user_id);
   const src = `/videos/${c.id}/file`;
   let player = `<video controls preload="metadata" src="${src}"></video>`;
-  if (c.video_deleted_at) player = `<p class="note">This ${kind(c)} was deleted.</p>`;
-  else if (isImage(c)) player = `<a href="${src}"><img class="proof" src="${src}" alt="Screenshot from check-in ${c.id}" /></a>`;
+  if (c.video_deleted_at) player = `<p class="note">This ${proofKind(c)} was deleted.</p>`;
+  else if (isScreenshot(c)) player = `<a href="${src}"><img class="proof" src="${src}" alt="Screenshot from check-in ${c.id}" /></a>`;
   return layout(
     `${name}, ${checkinLabel(c)}`,
     `${topBar(`${name}, ${checkinLabel(c)}`, '/videos')}

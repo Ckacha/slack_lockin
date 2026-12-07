@@ -3,6 +3,8 @@ import { formatDuration } from './summary.js';
 
 const RECENT = 10;
 export const checkinLabel = (c) => `lock-in #${c.lockin_id}${c.hour > 1 ? `, part ${c.hour}` : ''}`;
+export const isScreenshot = (c) => Boolean(c.file_type?.startsWith('image/'));
+export const proofKind = (c) => (isScreenshot(c) ? 'screenshot' : 'video');
 export const escapeText =(s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 export function statsText(now = Date.now()) {

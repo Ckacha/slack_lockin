@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { escapeText, checkinLabel } from './stats.js';
+import { escapeText, checkinLabel, proofKind } from './stats.js';
 import { formatDuration } from './summary.js';
 
 const MINUTE = 60 * 1000;
@@ -10,6 +10,10 @@ const ENDED_WINDOW_MS = 2 * 60 * MINUTE;
 const OPEN = 'checkin_open';
 const SUBMIT = 'checkin_submit';
 const UPLOAD_TYPES = ['mp4', 'mov', 'webm', 'm4v', 'png', 'jpg', 'gif'];
+const PICK = 'delete_pick';
+const DELETE_PICKED = 'delete_picked';
+const DELETE_ALL = 'delete_all';
+const PICKER_LIMIT = 10; 
 export const isProofType = (mimetype) => /^(video|image)\//.test(mimetype ?? '') && mimetype !== 'image/svg+xml';
 
 async function sendPrompt(client, checkinId, row) {
@@ -105,41 +109,123 @@ export async function sendVideo({ client, token, channel, checkinId }) {
   return null;
 }
 
-export async function requestDeletion({ client, checkinId, userId }) {
-  const checkin = db.getCheckin(checkinId);
-  if (!checkin?.file_id || checkin.user_id !== userId) return `You don't have a video for check-in ${checkinId}.`;
-  if (checkin.delete_requested_at) return "You've already asked for that one to be deleted. It's waiting for approval.";
-  await client.chat.postMessage({
-    channel: process.env.OWNER_USER_ID,
-    text: `<@${userId}> wants the video from check-in ${checkinId} deleted. Reply \`approve delete ${checkinId}\` or \`deny delete ${checkinId}\`.`,
-  });
-  db.setDeleteRequested(checkinId, Date.now());
-  return "Deletion requested. I'll message you when it's been decided.";
+const plural = (n, one, many) => (n === 1 ? one : many);
+const listIds = (ids) => ids.join(', ');
+const shorten = (s, max) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+export function deletePicker(userId) {
+  const uploads = db.userUploads(userId);
+  const open = uploads.filter((c) => !c.delete_requested_at);
+  const waiting = uploads.length - open.length;
+  const waitingNote = waiting ? ` ${waiting} more ${plural(waiting, 'is', 'are')} already waiting for approval.` : '';
+  if (!open.length) {
+    return waiting
+      ? `Your ${plural(waiting, 'upload is', `${waiting} uploads are`)} already waiting for the owner to approve deleting ${plural(waiting, 'it', 'them')}.`
+      : "You don't have any uploads to delete.";
+  }
+
+  const shown = open.slice(0, PICKER_LIMIT);
+  const more = open.length > shown.length ? ` Showing your newest ${shown.length}; *Delete all* covers all ${open.length}.` : '';
+  const text = `*Your uploads (${open.length})*\nTick the ones to delete, or delete them all. The owner approves deletions.${more}${waitingNote}`;
+  return {
+    text,
+    blocks: [
+      { type: 'section', text: { type: 'mrkdwn', text } },
+      {
+        type: 'actions',
+        block_id: PICK,
+        elements: [
+          {
+            type: 'checkboxes',
+            action_id: PICK,
+            options: shown.map((c) => ({
+              value: String(c.id),
+              text: {
+                type: 'plain_text',
+                text: shorten(`#${c.id} ${proofKind(c)}, ${checkinLabel(c)}, ${new Date(c.submitted_at).toISOString().slice(0, 10)}`, 75),
+              },
+              ...(c.description ? { description: { type: 'plain_text', text: shorten(c.description, 75) } } : {}),
+            })),
+          },
+        ],
+      },
+      {
+        type: 'actions',
+        elements: [
+          { type: 'button', action_id: DELETE_PICKED, style: 'danger', text: { type: 'plain_text', text: 'Delete selected' } },
+          {
+            type: 'button',
+            action_id: DELETE_ALL,
+            text: { type: 'plain_text', text: `Delete all ${open.length}` },
+            confirm: {
+              title: { type: 'plain_text', text: 'Delete all your uploads?' },
+              text: { type: 'plain_text', text: `This asks the owner to delete all ${open.length} of your uploads.` },
+              confirm: { type: 'plain_text', text: 'Delete all' },
+              deny: { type: 'plain_text', text: 'Cancel' },
+              style: 'danger',
+            },
+          },
+        ],
+      },
+    ],
+  };
 }
 
-export async function decideDeletion({ client, checkinId, approve }) {
-  const checkin = db.getCheckin(checkinId);
-  if (!checkin?.delete_requested_at) return `There's no deletion request for check-in ${checkinId}.`;
-  if (approve) {
-    for (const fileId of db.videoCopies(checkinId)) {
-      try {
-        await client.files.delete({ file: fileId });
-      } catch (err) {
-        if (!['file_not_found', 'file_deleted'].includes(err.data?.error)) throw err;
-      }
-      db.removeVideoCopy(fileId);
-    }
-    db.markVideoDeleted(checkinId);
-  } else {
-    db.setDeleteRequested(checkinId, null);
-  }
-  await client.chat.postMessage({
-    channel: checkin.user_id,
-    text: approve
-      ? `My copies of your check-in ${checkinId} video are deleted. Your original upload is still in your Slack files, so delete that yourself if you want it gone too.`
-      : `Your request to delete the check-in ${checkinId} video was denied.`,
+export async function requestDeletions({ client, userId, checkinIds }) {
+  const ids = [...new Set(checkinIds)].sort((a, b) => a - b).filter((id) => {
+    const c = db.getCheckin(id);
+    return c?.file_id && c.user_id === userId && !c.delete_requested_at;
   });
-  return approve ? `Deleted the video from check-in ${checkinId}.` : `Kept the video from check-in ${checkinId}.`;
+  if (!ids.length) return 'Nothing new to delete: those are already deleted or waiting for approval.';
+  const numbers = ids.join(' ');
+  await client.chat.postMessage({
+    channel: process.env.OWNER_USER_ID,
+    text: `<@${userId}> wants ${plural(ids.length, 'the upload from check-in', 'the uploads from check-ins')} ${listIds(ids)} deleted. Reply \`approve delete ${numbers}\` or \`deny delete ${numbers}\`.`,
+  });
+  const now = Date.now();
+  for (const id of ids) db.setDeleteRequested(id, now);
+  return `Asked the owner to delete ${ids.length} ${plural(ids.length, 'upload', 'uploads')} (${plural(ids.length, 'check-in', 'check-ins')} ${listIds(ids)}). I'll message you when they decide.`;
+}
+
+async function deleteCopies(client, checkinId) {
+  for (const fileId of db.videoCopies(checkinId)) {
+    try {
+      await client.files.delete({ file: fileId });
+    } catch (err) {
+      if (!['file_not_found', 'file_deleted'].includes(err.data?.error)) throw err;
+    }
+    db.removeVideoCopy(fileId);
+  }
+  db.markVideoDeleted(checkinId);
+}
+
+export async function decideDeletions({ client, checkinIds, approve }) {
+  const decided = new Map(); // user ID -> check-in IDs
+  const missing = [];
+  for (const id of new Set(checkinIds)) {
+    const checkin = db.getCheckin(id);
+    if (!checkin?.delete_requested_at) {
+      missing.push(id);
+      continue;
+    }
+    if (approve) await deleteCopies(client, id);
+    else db.setDeleteRequested(id, null);
+    decided.set(checkin.user_id, [...(decided.get(checkin.user_id) ?? []), id]);
+  }
+  for (const [userId, ids] of decided) {
+    const which = `${plural(ids.length, 'check-in', 'check-ins')} ${listIds(ids)}`;
+    await client.chat.postMessage({
+      channel: userId,
+      text: approve
+        ? `My copies of your uploads from ${which} are deleted. Your originals are still in your Slack files, so delete those yourself if you want them gone too.`
+        : `Your request to delete the uploads from ${which} was denied.`,
+    });
+  }
+  const done = [...decided.values()].flat();
+  const lines = [];
+  if (done.length) lines.push(`${approve ? 'Deleted' : 'Kept'} the uploads from ${plural(done.length, 'check-in', 'check-ins')} ${listIds(done)}.`);
+  if (missing.length) lines.push(`No deletion request for ${plural(missing.length, 'check-in', 'check-ins')} ${listIds(missing)}.`);
+  return lines.join('\n');
 }
 
 const modal = (checkinId) => ({
@@ -167,14 +253,42 @@ const modal = (checkinId) => ({
         { type: 'mrkdwn', text: "Don't forget to commit your work to your GitHub repo!" },
         {
           type: 'mrkdwn',
-          text: `The bot keeps its own copy of your upload, and its owner can see it. To ask for it to be deleted, DM the bot \`delete video ${checkinId}\`.`,
+          text: 'The bot keeps its own copy of your upload, and its owner can see it. To ask for it to be deleted, DM the bot `delete`.',
         },
       ],
     },
   ],
 });
 
+const pickedIds = (body) =>
+  Object.values(body.state?.values?.[PICK] ?? {})[0]?.selected_options?.map((o) => Number(o.value)) ?? [];
+
+async function answerPicker({ ack, body, client, logger }, chooseIds) {
+  await ack();
+  const userId = body.user.id;
+  const checkinIds = chooseIds(userId, body);
+  if (!checkinIds.length) {
+    await client.chat.postMessage({ channel: userId, text: 'Tick at least one upload first, then press *Delete selected*.' });
+    return;
+  }
+  let text;
+  try {
+    text = await requestDeletions({ client, userId, checkinIds });
+  } catch (err) {
+    const reason = err.data?.error ?? err.message;
+    logger.warn(`deletion request from ${userId} failed: ${reason}`);
+    text = `That didn't work (${reason}). Send me \`delete\` to try again.`;
+  }
+  await client.chat.update({ channel: body.channel.id, ts: body.message.ts, text, blocks: [] });
+}
+
 export function registerCheckins(app) {
+  app.action(PICK, ({ ack }) => ack()); // ticking a box; the buttons read the ticks
+  app.action(DELETE_PICKED, (args) => answerPicker(args, (_, body) => pickedIds(body)));
+  app.action(DELETE_ALL, (args) =>
+    answerPicker(args, (userId) => db.userUploads(userId).filter((c) => !c.delete_requested_at).map((c) => c.id)),
+  );
+
   app.action(OPEN, async ({ ack, action, body, client }) => {
     await ack();
     const checkin = db.getCheckin(Number(action.value));
@@ -203,7 +317,7 @@ export function registerCheckins(app) {
     await client.chat.postMessage({
       channel: body.user.id,
       text: saved
-        ? ":white_check_mark: Progress logged! If you haven't yet, commit and push to GitHub. Back to locking in!\nTo ask for this upload to be deleted later, send me `delete video " + checkinId + '`.'
+        ? ":white_check_mark: Progress logged! If you haven't yet, commit and push to GitHub. Back to locking in!\nTo ask for this upload to be deleted later, send me `delete`."
         : "That check-in was already logged.",
     });
     if (!saved) return;

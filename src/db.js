@@ -77,6 +77,9 @@ const q = {
     'SELECT 1 FROM checkins WHERE user_id = ? AND submitted_at IS NULL LIMIT 1',
   ),
   recentCheckins: db.prepare('SELECT * FROM checkins WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+  userUploads: db.prepare(
+    'SELECT * FROM checkins WHERE user_id = ? AND file_id IS NOT NULL AND video_deleted_at IS NULL ORDER BY id DESC',
+  ),
   proofCandidates: db.prepare(`
     SELECT a.lockin_id, a.user_id, l.ended_at,
            MAX(a.left_at IS NULL) AS still_here,
@@ -159,6 +162,7 @@ export const removeVideoCopy = (fileId) => q.removeVideoCopy.run(fileId);
 export const videoCopies = (checkinId) => q.videoCopies.all(checkinId).map((r) => r.file_id);
 export const hasPendingCheckin = (userId) => Boolean(q.pendingCheckin.get(userId));
 export const recentCheckins = (userId, limit) => q.recentCheckins.all(userId, limit);
+export const userUploads = (userId) => q.userUploads.all(userId);
 export const allUserStats = (now = Date.now()) => q.allUserStats.all({ now });
 export const recentSessions = (limit) =>
   q.recentLockins.all(limit).map((lockin) => ({
